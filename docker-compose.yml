@@ -1,0 +1,43 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: nestora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-production}
+      POSTGRES_DB: nestora
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nestora"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # 生产环境不要把数据库端口暴露到公网
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  web:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://nestora:${POSTGRES_PASSWORD:-change-me-in-production}@db:5432/nestora
+      AUTH_SECRET: ${AUTH_SECRET:?请先设置 AUTH_SECRET，可用 openssl rand -base64 32 生成}
+      SITE_NAME: ${SITE_NAME:-Nestora}
+      NEXT_PUBLIC_SITE_NAME: ${SITE_NAME:-Nestora}
+      SITE_URL: ${SITE_URL:-http://localhost:3000}
+      NEXT_PUBLIC_SITE_URL: ${SITE_URL:-http://localhost:3000}
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-mock}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      PAYNOW_UEN: ${PAYNOW_UEN:-}
+      PROMPTPAY_ID: ${PROMPTPAY_ID:-}
+      QRIS_NMID: ${QRIS_NMID:-}
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:

@@ -1,0 +1,705 @@
+// ---------------------------------------------------------------------------
+// Haveatry Commerce — 跨境独立站数据模型
+// 目标市场：新加坡 SG / 泰国 TH / 印尼 ID / 马来西亚 MY
+//
+// 开发环境默认使用 SQLite（零配置即可跑起来）。
+// 上线切换 PostgreSQL：执行 `node scripts/use-postgres.mjs` 或手动把
+// datasource 的 provider 改为 "postgresql"，然后 `npx prisma db push`。
+// 模型本身没有使用任何 SQLite 专有特性，两种数据库均可直接使用。
+// ---------------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============================ 市场 / 区域 ==================================
+
+/// 一个销售国家/地区。价格、税、物流、支付方式全部按 Region 隔离。
+model Region {
+  id       String @id @default(cuid())
+  /// SG / TH / ID / MY
+  code     String @unique
+  nameZh   String
+  nameEn   String
+  /// ISO 4217：SGD / THB / IDR / MYR
+  currency String
+  /// 货币最小单位小数位：SGD=2, THB=2, MYR=2, IDR=0
+  decimals Int    @default(2)
+  /// 货币符号，例如 S$ / ฿ / Rp / RM
+  symbol   String
+  /// 展示时符号是否在数字前
+  symbolPrefix Boolean @default(true)
+  /// 千分位与小数分隔符（印尼用 "." 做千分位）
+  thousandSep String @default(",")
+  decimalSep  String @default(".")
+
+  /// 1 CNY = fxRate 当地货币。用于未单独定价的商品自动换算。
+  fxRate    Float  @default(1)
+  /// 默认站点语言（如 th-th 里的 th）
+  defaultLocale String
+  /// 该市场开放的语言，逗号分隔，如 "en,zh"
+  locales       String
+
+  /// 增值税/消费税率，如 SG GST 9% → 0.09
+  taxRate       Float   @default(0)
+  taxName       String  @default("Tax")
+  /// 价格是否含税展示（东南亚 B2C 普遍含税展示）
+  taxInclusive  Boolean @default(true)
+  /// 低价值货物免税门槛（当地货币最小单位）。0 = 无免税额，全额计税。
+  deMinimisMinor Int    @default(0)
+
+  /// 免邮门槛（当地货币最小单位），0 表示不设免邮
+  freeShippingMinor Int @default(0)
+  /// 是否支持货到付款
+  codEnabled     Boolean @default(true)
+  /// COD 手续费（当地货币最小单位）
+  codFeeMinor    Int     @default(0)
+  /// COD 订单金额上限（当地货币最小单位），超过则不可选 COD
+  codMaxMinor    Int     @default(0)
+
+  /// 客服 WhatsApp / LINE 等即时通讯号
+  supportPhone   String?
+  supportChannel String?
+
+  active   Boolean @default(true)
+  sortOrder Int    @default(0)
+
+  prices          ProductPrice[]
+  shippingMethods ShippingMethod[]
+  paymentMethods  PaymentMethod[]
+  orders          Order[]
+  carts           Cart[]
+  inventory       Inventory[]
+  coupons         CouponRegion[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ============================ 商品 =========================================
+
+model Category {
+  id       String  @id @default(cuid())
+  slug     String  @unique
+  /// 中文名（商家后台用）
+  nameZh   String
+  /// 图标 emoji，前台分类卡片用
+  icon     String  @default("🏠")
+  parentId String?
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryTree")
+
+  sortOrder Int     @default(0)
+  active    Boolean @default(true)
+
+  translations CategoryTranslation[]
+  products     Product[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CategoryTranslation {
+  id         String @id @default(cuid())
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  /// en / zh / th / id / ms
+  locale     String
+  name       String
+  description String?
+
+  @@unique([categoryId, locale])
+}
+
+model Product {
+  id     String @id @default(cuid())
+  slug   String @unique
+  /// 商家内部货号
+  sku    String @unique
+  nameZh String
+
+  categoryId String
+  category   Category @relation(fields: [categoryId], references: [id])
+
+  /// 基准价（人民币分）。未单独设置区域价时按 Region.fxRate 换算 + 加价率。
+  basePriceCny Int
+  /// 采购成本（人民币分），用于后台毛利分析
+  costCny      Int  @default(0)
+  /// 划线价基准（人民币分），0 表示无
+  compareAtCny Int  @default(0)
+
+  /// 实重（克）
+  weightG Int @default(500)
+  /// 体积：长宽高（厘米），用于计算体积重
+  lengthCm Int @default(20)
+  widthCm  Int @default(20)
+  heightCm Int @default(10)
+
+  /// 海关 HS 编码（跨境申报必填）
+  hsCode      String?
+  /// 申报名称（英文）
+  declaredNameEn String?
+  /// 申报价值（美分），低于实际售价以降低关税，需合规
+  declaredValueUsd Int @default(0)
+  /// 原产地
+  originCountry String @default("CN")
+  /// 是否带电/液体等敏感货
+  isBattery   Boolean @default(false)
+  isLiquid    Boolean @default(false)
+
+  /// 商品主色，用于自动生成占位图
+  colorHex String @default("#c8b6a6")
+
+  featured  Boolean @default(false)
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  /// 冗余统计字段，用于排序与展示
+  soldCount   Int   @default(0)
+  ratingSum   Int   @default(0)
+  ratingCount Int   @default(0)
+
+  translations ProductTranslation[]
+  variants     ProductVariant[]
+  images       ProductImage[]
+  prices       ProductPrice[]
+  reviews      Review[]
+  orderItems   OrderItem[]
+  cartItems    CartItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([categoryId])
+  @@index([active, featured])
+}
+
+model ProductTranslation {
+  id        String  @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  locale    String
+
+  name        String
+  /// 一句话卖点
+  tagline     String?
+  description String
+  /// 卖点列表，用 \n 分隔
+  highlights  String?
+  /// 材质/尺寸等规格，JSON 字符串：[{"k":"Material","v":"Bamboo"}]
+  specs       String?
+  seoTitle    String?
+  seoDesc     String?
+
+  @@unique([productId, locale])
+}
+
+model ProductVariant {
+  id        String  @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  sku   String @unique
+  /// 规格名（中文，后台用），如「颜色」
+  optionName  String @default("规格")
+  /// 规格名（前台展示），如「Colour」
+  optionNameEn String @default("Option")
+  /// 规格值中文
+  optionValue String
+  /// 规格值英文（前台展示）
+  optionValueEn String
+
+  /// 相对主商品的加价（人民币分），可为负
+  priceDeltaCny Int @default(0)
+  weightG       Int @default(0)
+
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  inventory  Inventory[]
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+
+  @@index([productId])
+}
+
+model ProductImage {
+  id        String  @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  /// 外链 URL；留空则由 /api/img 依据 seed 自动生成占位图
+  url       String?
+  /// 占位图生成种子（决定构图与配色）
+  seed      String  @default("1")
+  alt       String  @default("")
+  sortOrder Int     @default(0)
+}
+
+/// 区域定价。存在则优先于 basePriceCny 自动换算。
+model ProductPrice {
+  id        String  @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  regionId  String
+  region    Region  @relation(fields: [regionId], references: [id], onDelete: Cascade)
+
+  /// 售价（当地货币最小单位）
+  amountMinor    Int
+  /// 划线价（当地货币最小单位），0 表示不展示
+  compareAtMinor Int @default(0)
+
+  @@unique([productId, regionId])
+}
+
+// ============================ 库存 =========================================
+
+model Warehouse {
+  id     String @id @default(cuid())
+  code   String @unique
+  nameZh String
+  /// CN=国内直发, SG/TH/ID/MY=海外仓
+  country String
+  address String  @default("")
+  active  Boolean @default(true)
+
+  inventory Inventory[]
+}
+
+model Inventory {
+  id          String @id @default(cuid())
+  variantId   String
+  variant     ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  /// 该库存服务的区域；为空表示所有区域共享（如国内直发仓）
+  regionId    String?
+  region      Region? @relation(fields: [regionId], references: [id])
+
+  quantity  Int @default(0)
+  /// 已下单未出库的占用数量
+  reserved  Int @default(0)
+  /// 低库存预警阈值
+  lowStockAt Int @default(5)
+
+  @@unique([variantId, warehouseId])
+  @@index([regionId])
+}
+
+// ============================ 购物车 =======================================
+
+model Cart {
+  id       String @id @default(cuid())
+  /// 匿名购物车令牌（存 cookie）
+  token    String @unique
+  regionId String
+  region   Region @relation(fields: [regionId], references: [id])
+  locale   String @default("en")
+
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+
+  couponCode String?
+
+  items CartItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CartItem {
+  id        String @id @default(cuid())
+  cartId    String
+  cart      Cart   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id])
+  quantity  Int    @default(1)
+  /// 加入时的单价快照（当地货币最小单位）
+  unitPriceMinor Int
+
+  createdAt DateTime @default(now())
+
+  @@unique([cartId, variantId])
+}
+
+// ============================ 客户 =========================================
+
+model Customer {
+  id       String  @id @default(cuid())
+  email    String  @unique
+  phone    String?
+  name     String
+  passwordHash String?
+  regionCode   String
+  locale       String  @default("en")
+  /// 营销订阅
+  subscribed Boolean @default(false)
+
+  addresses Address[]
+  orders    Order[]
+  carts     Cart[]
+  reviews   Review[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Address {
+  id         String @id @default(cuid())
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  name     String
+  phone    String
+  /// 东南亚部分市场需要身份证号做清关（印尼 NIK / NPWP）
+  taxId    String?
+  line1    String
+  line2    String?
+  /// 城市 / 区
+  city     String
+  /// 省 / 州（TH 府、ID 省、MY 州；SG 留空）
+  state    String?
+  postal   String
+  country  String
+
+  isDefault Boolean @default(false)
+
+  shippingOrders Order[] @relation("ShippingAddress")
+  billingOrders  Order[] @relation("BillingAddress")
+
+  createdAt DateTime @default(now())
+}
+
+// ============================ 订单 =========================================
+
+model Order {
+  id       String @id @default(cuid())
+  /// 对客户展示的订单号，如 HT-SG-250801-0001
+  number   String @unique
+  regionId String
+  region   Region @relation(fields: [regionId], references: [id])
+  locale   String @default("en")
+  currency String
+  decimals Int    @default(2)
+
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+  email      String
+  phone      String
+
+  shippingAddressId String?
+  shippingAddress   Address? @relation("ShippingAddress", fields: [shippingAddressId], references: [id])
+  billingAddressId  String?
+  billingAddress    Address? @relation("BillingAddress", fields: [billingAddressId], references: [id])
+
+  /// pending | paid | fulfilled | shipped | delivered | cancelled | refunded
+  status        String @default("pending")
+  /// unpaid | authorized | paid | failed | refunded | partially_refunded
+  paymentStatus String @default("unpaid")
+  /// unfulfilled | processing | shipped | delivered
+  fulfillStatus String @default("unfulfilled")
+
+  /// 全部金额均为当地货币最小单位
+  subtotalMinor  Int @default(0)
+  discountMinor  Int @default(0)
+  shippingMinor  Int @default(0)
+  taxMinor       Int @default(0)
+  codFeeMinor    Int @default(0)
+  totalMinor     Int @default(0)
+  refundedMinor  Int @default(0)
+
+  couponCode String?
+
+  paymentMethodCode  String?
+  shippingMethodCode String?
+
+  /// 风控评分 0-100，越高越可疑
+  riskScore Int    @default(0)
+  note      String?
+  /// 商家内部备注
+  internalNote String?
+
+  items     OrderItem[]
+  payments  Payment[]
+  shipments Shipment[]
+  events    OrderEvent[]
+
+  placedAt    DateTime  @default(now())
+  paidAt      DateTime?
+  shippedAt   DateTime?
+  deliveredAt DateTime?
+  cancelledAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([regionId, status])
+  @@index([email])
+  @@index([placedAt])
+}
+
+model OrderItem {
+  id        String @id @default(cuid())
+  orderId   String
+  order     Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product @relation(fields: [productId], references: [id])
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id])
+
+  /// 下单时的名称快照（当时的站点语言）
+  nameSnapshot    String
+  variantSnapshot String
+  skuSnapshot     String
+  imageSeed       String @default("1")
+  colorHex        String @default("#c8b6a6")
+
+  quantity       Int
+  unitPriceMinor Int
+  totalMinor     Int
+  /// 成本快照（人民币分），用于毛利统计
+  costCny        Int @default(0)
+
+  @@index([orderId])
+}
+
+model Payment {
+  id      String @id @default(cuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  /// mock | stripe | airwallex | cod ...
+  provider    String
+  /// paynow | promptpay | qris | fpx | card | cod ...
+  methodCode  String
+  amountMinor Int
+  currency    String
+  /// pending | succeeded | failed | refunded
+  status      String @default("pending")
+
+  /// 支付网关侧的交易号
+  externalId  String?
+  /// 网关返回的原始数据（JSON 字符串）
+  raw         String?
+  /// 收款二维码/跳转链接
+  actionUrl   String?
+  qrPayload   String?
+  expiresAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orderId])
+}
+
+model Shipment {
+  id      String @id @default(cuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  /// jt / ninjavan / flash / jne / sicepat ...
+  carrierCode  String
+  trackingNo   String
+  /// 面单/轨迹链接
+  trackingUrl  String?
+  /// pending | in_transit | out_for_delivery | delivered | exception
+  status       String @default("pending")
+  weightG      Int    @default(0)
+  costCny      Int    @default(0)
+
+  events ShipmentEvent[]
+
+  shippedAt   DateTime?
+  deliveredAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([orderId])
+}
+
+model ShipmentEvent {
+  id         String   @id @default(cuid())
+  shipmentId String
+  shipment   Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  status     String
+  message    String
+  location   String?
+  occurredAt DateTime @default(now())
+}
+
+model OrderEvent {
+  id      String @id @default(cuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  /// created | paid | fulfilled | shipped | delivered | cancelled | refunded | note
+  type    String
+  message String
+  /// 操作人：system 或 admin 邮箱
+  actor   String @default("system")
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+}
+
+// ============================ 营销 =========================================
+
+model Coupon {
+  id   String @id @default(cuid())
+  code String @unique
+  /// percent | fixed | free_shipping
+  type String @default("percent")
+  /// percent 时为百分比（10 = 10%）；fixed 时为「基准货币最小单位」按区域换算
+  value Int   @default(0)
+
+  /// 门槛（人民币分，按汇率换算到各区域）
+  minSubtotalCny Int @default(0)
+  /// 最大优惠（人民币分），0 表示不限
+  maxDiscountCny Int @default(0)
+
+  usageLimit  Int @default(0)
+  usedCount   Int @default(0)
+  perCustomer Int @default(1)
+
+  startsAt DateTime?
+  endsAt   DateTime?
+  active   Boolean  @default(true)
+
+  regions CouponRegion[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CouponRegion {
+  id       String @id @default(cuid())
+  couponId String
+  coupon   Coupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  regionId String
+  region   Region @relation(fields: [regionId], references: [id], onDelete: Cascade)
+
+  @@unique([couponId, regionId])
+}
+
+model Review {
+  id        String @id @default(cuid())
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+
+  authorName String
+  regionCode String
+  rating     Int
+  title      String?
+  body       String
+  /// 已购买验证
+  verified   Boolean @default(false)
+  approved   Boolean @default(true)
+
+  createdAt DateTime @default(now())
+
+  @@index([productId])
+}
+
+// ============================ 物流与支付配置 ===============================
+
+model ShippingMethod {
+  id       String @id @default(cuid())
+  regionId String
+  region   Region @relation(fields: [regionId], references: [id], onDelete: Cascade)
+
+  code   String
+  nameZh String
+  nameEn String
+  /// 承运商代码，用于生成轨迹链接
+  carrierCode String @default("jt")
+
+  /// 基础运费（当地货币最小单位）
+  baseMinor    Int @default(0)
+  /// 每额外 500g 加价
+  perHalfKgMinor Int @default(0)
+  /// 免邮门槛（当地货币最小单位），0 表示跟随区域设置
+  freeOverMinor Int @default(0)
+
+  minDays Int @default(5)
+  maxDays Int @default(12)
+
+  /// 是否支持货到付款
+  codSupported Boolean @default(true)
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  @@unique([regionId, code])
+}
+
+model PaymentMethod {
+  id       String @id @default(cuid())
+  regionId String
+  region   Region @relation(fields: [regionId], references: [id], onDelete: Cascade)
+
+  code   String
+  nameZh String
+  nameEn String
+  /// mock | stripe | airwallex | cod
+  provider String @default("mock")
+  /// qr | redirect | card | offline
+  flow     String @default("redirect")
+  /// 展示用图标 emoji
+  icon     String @default("💳")
+  /// 费率（万分比），用于后台成本核算，如 280 = 2.8%
+  feeBps   Int    @default(0)
+  /// 附加说明（英文，前台展示）
+  hintEn   String?
+
+  active    Boolean @default(true)
+  sortOrder Int     @default(0)
+
+  @@unique([regionId, code])
+}
+
+// ============================ 后台账号与设置 ===============================
+
+model AdminUser {
+  id       String @id @default(cuid())
+  email    String @unique
+  name     String
+  passwordHash String
+  /// owner | ops | cs
+  role     String @default("ops")
+  active   Boolean @default(true)
+  lastLoginAt DateTime?
+
+  createdAt DateTime @default(now())
+}
+
+model Setting {
+  key   String @id
+  value String
+}
+
+/// 站点内容（首页 Banner、政策页）
+model ContentBlock {
+  id     String @id @default(cuid())
+  /// banner | page
+  kind   String
+  slug   String
+  /// 空表示所有区域
+  regionCode String?
+  locale String
+
+  title  String
+  body   String  @default("")
+  image  String?
+  link   String?
+
+  sortOrder Int     @default(0)
+  active    Boolean @default(true)
+
+  @@unique([kind, slug, locale, regionCode])
+}
