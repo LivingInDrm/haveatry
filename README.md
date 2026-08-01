@@ -101,7 +101,7 @@ SQLite（开发）/ PostgreSQL（生产）· jose + bcryptjs 鉴权 · qrcode �
 
 ```
 prisma/
-  schema.prisma        21 张表：市场/商品/库存/订单/支付/物流/营销/后台
+  schema.prisma        28 张表：市场/商品/库存/订单/支付/物流/营销/后台
   data/catalog.ts      演示商品库（改成你自己的选品即可）
   seed.ts              初始化：市场配置、物流、支付、仓库、优惠券、账号、演示订单
 src/
@@ -150,15 +150,17 @@ node scripts/use-postgres.mjs
 AUTH_SECRET=$(openssl rand -base64 32) SITE_URL=https://yourdomain.com docker compose up -d --build
 ```
 
-首次启动后初始化数据库：
+首次启动后初始化数据库：容器启动时会自动执行 `prisma db push`，并在**数据库为空**时导入初始数据，
+无需手动操作。不希望容器自动改数据库结构时，设置 `SKIP_DB_INIT=1`。
 
-```bash
-docker compose exec web npx prisma db push
-```
+### 7.3 Railway / Vercel / 其他平台
 
-### 7.3 Vercel / 其他平台
+Railway：`node scripts/use-postgres.mjs` → 新建项目并添加 Postgres 服务 → web 服务设置
+`DATABASE_URL=${{Postgres.DATABASE_URL}}`、`AUTH_SECRET`、`SITE_URL` / `NEXT_PUBLIC_SITE_URL`
+→ `railway up`（走仓库里的 Dockerfile，启动时自动建表与灌数据）。
 
-推到 Git 后导入，构建命令 `npm run build`，配好环境变量即可。数据库用 Neon / Supabase / RDS 都行。
+Vercel：推到 Git 后导入，构建命令 `npm run build`，配好环境变量即可。数据库用 Neon / Supabase / RDS 都行；
+Vercel 不走 Dockerfile，需自行执行一次 `npx prisma db push` 与 `npm run db:seed`。
 
 ### 7.4 上线前必做
 
